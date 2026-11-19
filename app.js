@@ -172,14 +172,13 @@ function setMode(m) {
 async function send() {
   if (mode !== 'link' || canMove()) return;
   const url = location.href.split('#')[0] + '#' + encode(other(seat));   // your opponent's copy
-  const text = S.phase === 'over' ? 'Our game of Predictions is over.' : 'Your move in Predictions.';
   const png = snapshot();
   if (navigator.share) {
     const blob = await png.catch(() => null);   // usually already drawn by render(), so this is instant
     const files = blob ? [new File([blob], 'predictions.png', { type: 'image/png' })] : null;
-    // Some apps drop the url field when a file comes along, so with a picture the link goes in the text.
-    const data = files && navigator.canShare?.({ files }) ? { title: 'Predictions', text: `${text}\n${url}`, files }
-                                                          : { title: 'Predictions', text, url };
+    // Just the picture and the bare link, no message text. The link goes in the text field: some apps drop the
+    // url field when a file comes along.
+    const data = files && navigator.canShare?.({ files }) ? { text: url, files } : { url };
     try { await navigator.share(data); return markSent('sent'); }
     catch (e) { if (e?.name === 'AbortError') return; }   // closed the share sheet: nothing was sent
   }
