@@ -166,16 +166,115 @@ function setMode(m) {
   render();
 }
 
-/* Sending: the phone's share sheet where there is one, otherwise the link goes on the clipboard. */
+/* Sending: the phone's share sheet where there is one, otherwise the clipboard. Either way a picture of the
+   board goes along with the link: attached to the share, or on the clipboard next to the link (apps that take
+   images paste the picture, plain text fields paste the link). */
 async function send() {
   if (mode !== 'link' || canMove()) return;
   const url = location.href.split('#')[0] + '#' + encode(other(seat));   // your opponent's copy
   const text = S.phase === 'over' ? 'Our game of Predictions is over.' : 'Your move in Predictions.';
+  const png = snapshot();
   if (navigator.share) {
-    try { await navigator.share({ title: 'Predictions', text, url }); return markSent('sent'); }
+    const blob = await png.catch(() => null);   // usually already drawn by render(), so this is instant
+    const files = blob ? [new File([blob], 'predictions.png', { type: 'image/png' })] : null;
+    // Some apps drop the url field when a file comes along, so with a picture the link goes in the text.
+    const data = files && navigator.canShare?.({ files }) ? { title: 'Predictions', text: `${text}\n${url}`, files }
+                                                          : { title: 'Predictions', text, url };
+    try { await navigator.share(data); return markSent('sent'); }
     catch (e) { if (e?.name === 'AbortError') return; }   // closed the share sheet: nothing was sent
   }
-  try { await navigator.clipboard.writeText(url); markSent('copied'); } catch (_) { markSent('manual'); }
+  try {
+    // The image is handed over as a promise so Safari keeps the click's permission to write.
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, 'text/plain': new Blob([url], { type: 'text/plain' }) })]);
+    markSent('copied');
+  } catch (_) {
+    try { await navigator.clipboard.writeText(url); markSent('copied'); } catch (_) { markSent('manual'); }
+  }
+}
+
+/* ---------- Picture of the board ----------
+   Drawn on a canvas from the game state, in the page's colours and fonts. Kept for the current position so
+   it's ready the moment Send is tapped (share sheets refuse to open after a long wait). */
+let shot = { code: '', png: null };
+function snapshot() {
+  const code = encode(other(seat));
+  if (shot.code !== code) shot = { code, png: drawBoard() };
+  return shot.png;
+}
+async function drawBoard() {
+  const SERIF = '"DM Serif Display", Georgia, serif', SANS = '"Libre Franklin", system-ui, sans-serif';
+  await Promise.all([document.fonts.load(`40px ${SERIF}`), document.fonts.load(`800 12px ${SANS}`)]).catch(() => {});
+  const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#a8261c', B: '#1d3c8c' };
+  const pad = 28, strip = 16, cellW = 104, boardW = strip + 5 * cellW, W = boardW + 2 * pad;
+  const top = 112, H = top + boardW + 56, scale = 2;
+  const c = document.createElement('canvas');
+  c.width = W * scale; c.height = H * scale;
+  const g = c.getContext('2d');
+  g.scale(scale, scale);
+  g.fillStyle = '#ffffff'; g.fillRect(0, 0, W, H);
+
+  // Masthead and score
+  g.fillStyle = INK; g.fillRect(pad, pad - 6, boardW, 1); g.fillRect(pad, pad - 2, boardW, 1);
+  g.textBaseline = 'alphabetic';
+  g.font = `italic 34px ${SERIF}`; g.textAlign = 'left'; g.fillText('Predictions', pad, pad + 34);
+  const sc = scores();
+  g.font = `40px ${SERIF}`; g.textAlign = 'right';
+  g.fillStyle = TONE.B; g.fillText(String(sc.B), W - pad, pad + 36);
+  const bw = g.measureText(String(sc.B)).width;
+  g.fillStyle = MUTED; g.fillText('–', W - pad - bw - 8, pad + 36);
+  const dw = g.measureText('–').width;
+  g.fillStyle = TONE.R; g.fillText(String(sc.R), W - pad - bw - dw - 16, pad + 36);
+  g.fillStyle = INK; g.fillRect(pad, pad + 50, boardW, 1);
+  const sub = S.phase === 'over'
+    ? (sc.R === sc.B ? 'A draw' : `${NAME[sc.R > sc.B ? 'R' : 'B']} wins`)
+    : `${NAME[S.turn]} to move`;
+  g.font = `italic 18px ${SERIF}`; g.textAlign = 'left';
+  g.fillStyle = S.phase === 'over' ? (sc.R === sc.B ? INK : TONE[sc.R > sc.B ? 'R' : 'B']) : TONE[S.turn];
+  g.fillText(sub, pad, pad + 74);
+
+  // Board: edge strips show who has each line, then the squares
+  const x0 = pad, y0 = top;
+  const hatch = (x, y, w, h) => {
+    g.save(); g.beginPath(); g.rect(x, y, w, h); g.clip(); g.strokeStyle = INK; g.lineWidth = 1;
+    for (let d = -h; d < w; d += 4) { g.beginPath(); g.moveTo(x + d, y + h); g.lineTo(x + d + h, y); g.stroke(); }
+    g.restore();
+  };
+  const paintStrip = (li, x, y, w, h) => {
+    const s = S.status[li];
+    if (s.decided && !s.winner) return hatch(x, y, w, h);
+    g.fillStyle = s.decided ? TONE[s.winner] : SEL; g.fillRect(x, y, w, h);
+  };
+  g.fillStyle = SEL; g.fillRect(x0, y0, strip, strip);
+  for (let k = 0; k < 5; k++) {
+    paintStrip(5 + k, x0 + strip + k * cellW, y0, cellW, strip);   // columns, along the top
+    paintStrip(k, x0, y0 + strip + k * cellW, strip, cellW);       // rows, down the left
+  }
+  g.textAlign = 'center'; g.textBaseline = 'middle';
+  for (let i = 0; i < 25; i++) {
+    const p = S.board[i];
+    if (!p) continue;
+    const x = x0 + strip + (i % 5) * cellW, y = y0 + strip + Math.floor(i / 5) * cellW;
+    g.fillStyle = p.v === X ? MUTED : TONE[p.o];
+    g.font = `${p.v === X ? 44 : 50}px ${SERIF}`;
+    g.fillText(label(p.v), x + cellW / 2, y + cellW / 2 + 3);
+    if (i === S.last) {   // corner mark on the latest move
+      g.fillStyle = TONE[p.o];
+      g.beginPath(); g.moveTo(x + cellW - 18, y + 6); g.lineTo(x + cellW - 6, y + 6); g.lineTo(x + cellW - 6, y + 18); g.fill();
+    }
+  }
+  g.fillStyle = INK;
+  for (let k = 0; k < 5; k++) {   // inner rules; the outer edge is drawn once below
+    const at = strip + k * cellW;
+    g.fillRect(x0 + at, y0, 1, boardW);                 // vertical rules
+    g.fillRect(x0, y0 + at, boardW, 1);                 // horizontal rules
+  }
+  g.strokeStyle = INK; g.lineWidth = 1; g.strokeRect(x0 + .5, y0 + .5, boardW - 1, boardW - 1);
+
+  // Footer
+  g.font = `800 11px ${SANS}`; g.fillStyle = MUTED; g.textAlign = 'right'; g.textBaseline = 'alphabetic';
+  g.fillText(location.host.toUpperCase() + location.pathname.replace(/\/$/, '').toUpperCase(), W - pad, H - 22);
+
+  return new Promise((ok, fail) => c.toBlob(b => (b ? ok(b) : fail(new Error('no image'))), 'image/png'));
 }
 function markSent(how) { base = S.log.length; sent = how; sel = -1; render(); }
 window.addEventListener('hashchange', () => {   // a newer link opened in this tab, or the back button
@@ -229,6 +328,7 @@ function render() {
     b.disabled = locked;
   }
   writeCode();
+  if (mode === 'link' && !canMove()) snapshot().catch(() => {});   // have the picture ready for Send
 
   // On the board, keyboard focus follows the selection; with nothing selected it lets go,
   // so no stray ring is left on a square that was just played.
