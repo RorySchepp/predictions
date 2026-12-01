@@ -166,34 +166,51 @@ function setMode(m) {
   render();
 }
 
-/* Sending: the phone's share sheet where there is one, otherwise the clipboard. Either way a picture of the
-   board goes along with the link: attached to the share, or on the clipboard next to the link (apps that take
-   images paste the picture, plain text fields paste the link). */
+/* Sending: the phone's share sheet where there is one, otherwise the clipboard.
+   During the game only the bare link goes out. The move that ends the game also carries a picture of the final
+   board and a line saying who won: attached to the share, or on the clipboard next to the text (apps that take
+   images paste the picture, plain text fields paste the text). */
+function endLine() {   // the closing message, written by the sender (seat) to their opponent
+  const sc = scores(), mine = sc[seat], theirs = sc[other(seat)];
+  if (mine > theirs) return `I win, ${mine}–${theirs}! Rematch?`;
+  if (theirs > mine) return `You win, ${theirs}–${mine}. Well played!`;
+  return `A draw, ${mine}–${theirs}. Rematch?`;
+}
 async function send() {
   if (mode !== 'link' || canMove()) return;
   const url = location.href.split('#')[0] + '#' + encode(other(seat));   // your opponent's copy
+  const over = S.phase === 'over';
+  if (!over) {
+    if (navigator.share) {
+      try { await navigator.share({ url }); return markSent('sent'); }
+      catch (e) { if (e?.name === 'AbortError') return; }   // closed the share sheet: nothing was sent
+    }
+    try { await navigator.clipboard.writeText(url); markSent('copied'); } catch (_) { markSent('manual'); }
+    return;
+  }
+  const text = `${endLine()}\n${url}`;
   const png = snapshot();
   if (navigator.share) {
     const blob = await png.catch(() => null);   // usually already drawn by render(), so this is instant
     const files = blob ? [new File([blob], 'predictions.png', { type: 'image/png' })] : null;
-    // Just the picture and the bare link, no message text. The link goes in the text field: some apps drop the
-    // url field when a file comes along.
-    const data = files && navigator.canShare?.({ files }) ? { text: url, files } : { url };
+    // The link goes in the text field: some apps drop the url field when a file comes along.
+    const data = files && navigator.canShare?.({ files }) ? { text, files } : { text };
     try { await navigator.share(data); return markSent('sent'); }
-    catch (e) { if (e?.name === 'AbortError') return; }   // closed the share sheet: nothing was sent
+    catch (e) { if (e?.name === 'AbortError') return; }
   }
   try {
     // The image is handed over as a promise so Safari keeps the click's permission to write.
-    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, 'text/plain': new Blob([url], { type: 'text/plain' }) })]);
+    await navigator.clipboard.write([new ClipboardItem({ 'image/png': png, 'text/plain': new Blob([text], { type: 'text/plain' }) })]);
     markSent('copied');
   } catch (_) {
-    try { await navigator.clipboard.writeText(url); markSent('copied'); } catch (_) { markSent('manual'); }
+    try { await navigator.clipboard.writeText(text); markSent('copied'); } catch (_) { markSent('manual'); }
   }
 }
 
-/* ---------- Picture of the board ----------
-   Drawn on a canvas from the game state, in the page's colours and fonts. Kept for the current position so
-   it's ready the moment Send is tapped (share sheets refuse to open after a long wait). */
+/* ---------- Picture of the final board ----------
+   Drawn on a canvas from the game state, in the page's colours and fonts, for the share that ends the game.
+   Kept for the current position so it's ready the moment Send is tapped (share sheets refuse to open after a
+   long wait). */
 let shot = { code: '', png: null };
 function snapshot() {
   const code = encode(other(seat));
@@ -205,7 +222,7 @@ async function drawBoard() {
   await Promise.all([document.fonts.load(`40px ${SERIF}`), document.fonts.load(`800 12px ${SANS}`)]).catch(() => {});
   const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#a8261c', B: '#1d3c8c' };
   const pad = 28, strip = 16, cellW = 104, boardW = strip + 5 * cellW, W = boardW + 2 * pad;
-  const top = 112, H = top + boardW + 56, scale = 2;
+  const top = 150, H = top + boardW + 56, scale = 2;
   const c = document.createElement('canvas');
   c.width = W * scale; c.height = H * scale;
   const g = c.getContext('2d');
@@ -224,12 +241,14 @@ async function drawBoard() {
   const dw = g.measureText('–').width;
   g.fillStyle = TONE.R; g.fillText(String(sc.R), W - pad - bw - dw - 16, pad + 36);
   g.fillStyle = INK; g.fillRect(pad, pad + 50, boardW, 1);
-  const sub = S.phase === 'over'
-    ? (sc.R === sc.B ? 'A draw' : `${NAME[sc.R > sc.B ? 'R' : 'B']} wins`)
-    : `${NAME[S.turn]} to move`;
-  g.font = `italic 18px ${SERIF}`; g.textAlign = 'left';
-  g.fillStyle = S.phase === 'over' ? (sc.R === sc.B ? INK : TONE[sc.R > sc.B ? 'R' : 'B']) : TONE[S.turn];
-  g.fillText(sub, pad, pad + 74);
+  // Result: the winner in their colour, the loser underneath
+  const win = sc.R > sc.B ? 'R' : sc.B > sc.R ? 'B' : null;
+  g.textAlign = 'left';
+  g.font = `italic 32px ${SERIF}`; g.fillStyle = win ? TONE[win] : INK;
+  g.fillText(win ? `${NAME[win]} wins!` : 'A draw!', pad, pad + 88);
+  g.font = `800 12px ${SANS}`; g.fillStyle = MUTED;
+  g.fillText((win ? `${NAME[other(win)]} loses, ${sc[other(win)]}–${sc[win]}` : `Nobody loses, ${sc.R}–${sc.B}`).toUpperCase(),
+             pad, pad + 110);
 
   // Board: edge strips show who has each line, then the squares
   const x0 = pad, y0 = top;
@@ -327,7 +346,7 @@ function render() {
     b.disabled = locked;
   }
   writeCode();
-  if (mode === 'link' && !canMove()) snapshot().catch(() => {});   // have the picture ready for Send
+  if (mode === 'link' && S.phase === 'over') snapshot().catch(() => {});   // have the final picture ready for Send
 
   // On the board, keyboard focus follows the selection; with nothing selected it lets go,
   // so no stray ring is left on a square that was just played.
