@@ -1,0 +1,32 @@
+{
+  "rules": {
+    "rooms": {
+      "$room": {
+        ".read": "$room.matches(/^[a-z2-9]{10}$/)",
+        ".write": "$room.matches(/^[a-z2-9]{10}$/) && !data.exists() && newData.child('game').exists()",
+        "game": {
+          ".write": "data.exists() && newData.exists()",
+          ".validate": "newData.isString() && newData.val().matches(/^[0-9a-zA-Z_-]{2,40}$/)"
+        },
+        "created": {
+          ".validate": "newData.val() === now"
+        },
+        "joined": {
+          "$seat": {
+            ".write": "data.parent().parent().child('game').exists()",
+            ".validate": "($seat === 'R' || $seat === 'B') && newData.isBoolean()"
+          }
+        },
+        "online": {
+          "$seat": {
+            ".write": "data.parent().parent().child('game').exists()",
+            ".validate": "($seat === 'R' || $seat === 'B') && newData.isBoolean()"
+          }
+        },
+        "$other": {
+          ".validate": false
+        }
+      }
+    }
+  }
+}

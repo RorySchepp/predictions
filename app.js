@@ -11,18 +11,31 @@ let starter = 'R', S, history = [], sel = 12;
    'local': both players share this device and simply take turns.
    'link':  play by correspondence. Each copy of the link belongs to one player (its seat). You can only move
             when it's your seat's turn; then you send the link, and your own copy waits for the reply.
-            Undo only takes back the move you haven't sent yet. */
+            Undo only takes back the move you haven't sent yet.
+   'cloud': play online. Each player has their own link to a shared room (online.js), and a move shows up on the
+            other screen as soon as it's made. Undo takes back your last move until your opponent replies. */
 let mode = 'local';
 let seat = 'R';         // link mode: whose copy of the game this is
 let base = 0;           // link mode: length of the move log as it arrived (or was last sent); later moves are yours, unsent
 let sent = '';          // link mode: '' or how the position last went out: 'sent' / 'copied' / 'manual'
 let pushCode = false;   // the next address change gets its own entry in the browser's history (a new game)
+let room = '';          // cloud mode: the room's id
+let online;             // cloud mode: what this screen knows about the room and its connection
+const resetOnline = () => { online = { ready: false, up: false, joined: {}, peers: {}, gone: false, error: '', invited: '' }; };
+resetOnline();
+const opp = () => other(seat);
+const lastMover = () => (S.phase === 'over' ? S.turn : other(S.turn));
 const pending = () => mode === 'link' && S.log.length > base;
-const canMove = () => S.phase === 'play' && (mode === 'local' || S.turn === seat);
+const canMove = () => S.phase === 'play' &&
+  (mode === 'local' || (S.turn === seat && (mode === 'link' || (online.ready && online.up))));
 // The mode is chosen at the start: same-device play locks at the first move, link play once a link has gone out
-// or come in. A new game unlocks it.
-const modeLocked = () => (mode === 'local' ? S.log.length > 0 : base > 0 || !!sent);
-const canUndo = () => (mode === 'local' ? history.length > 0 : pending());
+// or come in, online play at the first move or once the opponent has joined. A new game unlocks it.
+const modeLocked = () => (mode === 'local' ? S.log.length > 0
+                        : mode === 'link' ? base > 0 || !!sent
+                        : S.log.length > 0 || !!online.joined[opp()]);
+const canUndo = () => (mode === 'local' ? history.length > 0
+                     : mode === 'link' ? pending()
+                     : online.ready && online.up && history.length > 0 && S.log.length > 0 && lastMover() === seat);
 
 function fresh() {
   return { board: Array(25).fill(null), first: starter, turn: starter, phase: 'play', moves: 0, last: -1,
@@ -32,7 +45,9 @@ const save = () => { history.push(JSON.stringify(S)); if (history.length > HISTO
 const finishIfDone = () => { if (S.status.every(s => s.decided)) S.phase = 'over'; };
 
 function newGame() {
-  if (mode === 'local') {
+  if (mode === 'cloud') {      // leave the room for a fresh game on this screen; the back button returns to it
+    leaveRoom(); mode = 'local'; history = []; pushCode = true;
+  } else if (mode === 'local') {
     if (S.moves > 0) save();   // keep the old game reachable with undo
   } else {
     history = [];              // in link mode the old game stays reachable with the browser's back button
@@ -62,15 +77,16 @@ function applySteal() {
   finishIfDone();
   return true;
 }
-function play(i, v) { if (applyPlay(i, v)) { sel = -1; render(); } }
-function steal() { if (applySteal()) { sel = -1; render(); } }
+function play(i, v) { const prev = roomCode(); if (applyPlay(i, v)) { sel = -1; render(); commit(prev); } }
+function steal() { const prev = roomCode(); if (applySteal()) { sel = -1; render(); commit(prev); } }
 function undo() {
   if (!canUndo()) return;
-  const was = S.last;
+  const was = S.last, prev = roomCode();
   S = JSON.parse(history.pop());
   starter = S.first;
   sel = canMove() && was >= 0 && !S.board[was] ? was : -1;   // the square you took back stays picked
   render();
+  commit(prev);
 }
 function scores() {
   const sc = { R: 0, B: 0 };
@@ -89,8 +105,7 @@ const ALPHA = '0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ-_'
 const BASE = ALPHA.length, BIG = BigInt(BASE);
 const F_LINK = 1, F_BLUE_SEAT = 2, F_SENT = 4, F_BLUE_FIRST = 8, F_STEAL = 16;
 
-function encode(who) {
-  const link = mode === 'link';
+function encode(who, link = mode === 'link') {
   const plays = S.log.filter(t => t !== STEAL);
   const flags = (link ? F_LINK : 0) | (link && who === 'B' ? F_BLUE_SEAT : 0) | (link && sent && who === seat ? F_SENT : 0)
               | (S.first === 'B' ? F_BLUE_FIRST : 0) | (S.log.includes(STEAL) ? F_STEAL : 0);
@@ -126,21 +141,27 @@ function decode(code) {
            first: flags & F_BLUE_FIRST ? 'B' : 'R', steal: !!(flags & F_STEAL), plays };
 }
 const gameCode = () => encode(seat);
+const roomCode = () => encode(null, false);   // the game alone, as an online room stores it
+const addressCode = () => (mode === 'cloud' && room ? `online/${room}/${seat.toLowerCase()}` : gameCode());
 
 function writeCode() {
-  const code = gameCode(), push = pushCode;
+  const code = addressCode(), push = pushCode;
   pushCode = false;
   if (location.hash.slice(1) === code) return;
   window.history[push ? 'pushState' : 'replaceState'](null, '', '#' + code);
 }
-function loadCode(code) {
-  const g = decode(code);
-  if (!g) return false;
+/* Rebuild the game from a decoded code by playing its moves; on an illegal move nothing changes. */
+function replay(g) {
   const was = { S, history, starter };
   starter = g.first; S = fresh(); history = [];
   for (const [k, [i, v]] of g.plays.entries()) {
     if (!applyPlay(i, v) || (k === 0 && g.steal && !applySteal())) { ({ S, history, starter } = was); return false; }
   }
+  return true;
+}
+function loadCode(code) {
+  const g = decode(code);
+  if (!g || !replay(g)) return false;
   mode = g.link ? 'link' : 'local';
   seat = g.link ? g.seat : S.turn;
   sent = g.sent ? 'sent' : '';
@@ -156,14 +177,87 @@ function loadCode(code) {
   sel = S.phase === 'play' && S.moves === 0 ? 12 : -1;
   return true;
 }
+/* An address is either a game code or an online room: online/<room id>/<r or b>. */
+function openAddress(code) {
+  const m = ROOM_HASH.exec(code);
+  if (m) { joinRoom(m[1], m[2].toUpperCase()); return true; }
+  const wasCloud = mode === 'cloud';
+  if (!loadCode(code)) return false;
+  if (wasCloud) leaveRoom();
+  return true;
+}
 function setMode(m) {
   if (m === mode || modeLocked()) return;
+  if (mode === 'cloud') leaveRoom();
   mode = m;
-  // Switching to link play hands this device to the player to move: they move, then send.
+  // Switching to link or online play hands this device to the player to move.
   seat = S.turn; base = S.log.length; sent = '';
-  if (mode === 'link') history = [];
+  if (mode !== 'local') history = [];
+  if (mode === 'cloud') return startRoom();
   sel = canMove() && S.moves === 0 ? 12 : -1;
   render();
+}
+
+/* ---------- Online play ----------
+   Each player opens their own link to the room, and both screens follow what the room holds. A change is written
+   with a transaction that only goes through if the room still holds the position the change was made from; if
+   the other player got in first, this screen simply takes the room's position. */
+const ROOM_HASH = /^online\/([a-z2-9]{10})\/([rb])$/;
+const ROOM_EVENTS = {
+  room(id, val) {
+    if (id !== room) return;
+    if (!val || typeof val.game !== 'string') {   // no such room, or it was removed
+      online.gone = true; online.ready = false; Online.close(); return render();
+    }
+    online.joined = val.joined || {};
+    online.peers = val.online || {};
+    online.ready = true;
+    syncGame(val.game);
+    render();
+  },
+  connection(id, up) { if (id === room) { online.up = up; render(); } },
+  error(id) { if (id === room) { online.ready = false; online.error = 'Couldn’t reach the game server.'; render(); } },
+};
+function startRoom() {   // a new room for the game on screen, with this device in the seat to move
+  room = Online.newId(); resetOnline(); pushCode = true;
+  const id = room;
+  sel = S.moves === 0 ? 12 : -1;
+  Online.create(id, roomCode(), seat, ROOM_EVENTS).catch(() => ROOM_EVENTS.error(id));
+  render();
+}
+function joinRoom(id, s) {
+  if (mode === 'cloud' && id === room && s === seat) return;
+  if (mode === 'cloud') leaveRoom();
+  mode = 'cloud'; room = id; seat = s; base = 0; sent = ''; history = []; S = fresh(); sel = -1;
+  resetOnline();
+  if (!Online.available) { online.error = 'Online play isn’t set up on this site yet.'; return; }
+  Online.open(id, s, ROOM_EVENTS).catch(() => ROOM_EVENTS.error(id));
+}
+function leaveRoom() { Online.close(); room = ''; resetOnline(); }
+function syncGame(code) {   // take the room's position, unless it's the one already on screen
+  if (code === roomCode()) return;
+  const g = decode(code);
+  if (!g || g.link || !replay(g)) return;
+  sel = canMove() && S.moves === 0 ? 12 : -1;
+}
+function commit(prev) {     // send a change made on this screen; `prev` is the position it was made from
+  if (mode !== 'cloud' || !room) return;
+  const id = room;
+  Online.push(prev, roomCode())
+    .then(r => { if (id === room && !r.committed && typeof r.game === 'string') { syncGame(r.game); render(); } })
+    .catch(() => { if (id !== room) return; const g = Online.lastGame(); if (g) syncGame(g); render(); });
+}
+function rematch() {        // the next game in the same room, with the other player starting
+  const prev = roomCode();
+  starter = other(S.first); S = fresh(); history = [];
+  sel = canMove() ? 12 : -1;
+  render();
+  commit(prev);
+}
+async function invite() {
+  const url = location.href.split('#')[0] + `#online/${room}/${opp().toLowerCase()}`;
+  const how = await shareLink(url);
+  if (how) { online.invited = how; render(); }
 }
 
 /* Sending: the phone's share sheet where there is one, otherwise the clipboard.
@@ -176,16 +270,20 @@ function endLine() {   // the closing message, written by the sender (seat) to t
   if (theirs > mine) return `You win, ${theirs}–${mine}. Well played!`;
   return `A draw, ${mine}–${theirs}. Rematch?`;
 }
+async function shareLink(url) {   // 'sent', 'copied' or 'manual'; '' if the share sheet was closed
+  if (navigator.share) {
+    try { await navigator.share({ url }); return 'sent'; }
+    catch (e) { if (e?.name === 'AbortError') return ''; }
+  }
+  try { await navigator.clipboard.writeText(url); return 'copied'; } catch (_) { return 'manual'; }
+}
 async function send() {
   if (mode !== 'link' || canMove()) return;
   const url = location.href.split('#')[0] + '#' + encode(other(seat));   // your opponent's copy
   const over = S.phase === 'over';
   if (!over) {
-    if (navigator.share) {
-      try { await navigator.share({ url }); return markSent('sent'); }
-      catch (e) { if (e?.name === 'AbortError') return; }   // closed the share sheet: nothing was sent
-    }
-    try { await navigator.clipboard.writeText(url); markSent('copied'); } catch (_) { markSent('manual'); }
+    const how = await shareLink(url);
+    if (how) markSent(how);   // closing the share sheet sends nothing
     return;
   }
   const text = `${endLine()}\n${url}`;
@@ -297,8 +395,8 @@ async function drawBoard() {
 function markSent(how) { base = S.log.length; sent = how; sel = -1; render(); }
 window.addEventListener('hashchange', () => {   // a newer link opened in this tab, or the back button
   const code = location.hash.slice(1);
-  if (code === gameCode()) return;
-  if (loadCode(code)) render(); else writeCode();   // not a game: put the current one back in the address
+  if (code === addressCode()) return;
+  if (openAddress(code)) render(); else writeCode();   // not a game: put the current one back in the address
 });
 
 /* ---------- Render ---------- */
@@ -327,7 +425,8 @@ function render() {
     $('turn').textContent = text;
   } else {
     $('turn').className = cx('turn', S.turn);
-    $('turn').innerHTML = `<span class="dot"></span>${NAME[S.turn]} to move`;
+    const whose = mode === 'cloud' && S.turn === seat ? 'Your move' : `${NAME[S.turn]} to move`;
+    $('turn').innerHTML = `<span class="dot"></span>${whose}`;
   }
 
   let html = '<div class="corner"></div>';
@@ -342,7 +441,8 @@ function render() {
   for (const b of document.querySelectorAll('[data-mode]')) {
     const on = b.dataset.mode === mode;
     b.setAttribute('aria-pressed', String(on));
-    b.hidden = locked && !on;   // once locked, only the mode in play is shown
+    // once locked, only the mode in play is shown; online play only where Firebase is set up
+    b.hidden = (locked && !on) || (b.dataset.mode === 'cloud' && !Online.available && !on);
     b.disabled = locked;
   }
   writeCode();
@@ -375,10 +475,31 @@ function cell(i) {
 }
 
 const UNDO = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 14 4 9l5-5"/><path d="M4 9h10.5a5.5 5.5 0 0 1 0 11H11"/></svg>';
-const undoBtn = () => `<button class="k undo" data-action="undo" data-key="undo" aria-label="Undo" title="${mode === 'link' ? 'Take back your unsent move (U)' : 'Undo (U)'}"${canUndo() ? '' : ' disabled'}>${UNDO}</button>`;
+const undoBtn = () => `<button class="k undo" data-action="undo" data-key="undo" aria-label="Undo" title="${mode === 'link' ? 'Take back your unsent move (U)' : mode === 'cloud' ? 'Take back your move (U)' : 'Undo (U)'}"${canUndo() ? '' : ' disabled'}>${UNDO}</button>`;
 const SENT_LABEL = { sent: 'Sent · send again', copied: 'Link copied · copy again', manual: 'Copying failed · try again' };
 
+const INVITE_LABEL = { sent: 'Invite sent · send again', copied: 'Invite link copied · copy again', manual: 'Copying failed · try again' };
+
 function panel() {
+  if (mode !== 'cloud') return gamePanel();
+  if (online.gone) {
+    return `<p class="note">This online game can’t be found.</p><div class="pal sub"><button class="k word wide" data-action="leave" data-key="leave">Start a new game</button></div>`;
+  }
+  if (!online.ready) return `<p class="note">${online.error || 'Connecting…'}</p>`;
+  return gamePanel() + cloudRow();
+}
+function cloudRow() {   // under the controls in online play: the invite until it's taken up, then connection news
+  const them = NAME[opp()];
+  if (!online.joined[opp()]) {
+    const text = online.invited ? INVITE_LABEL[online.invited] : `Invite ${them}`;
+    return `<div class="pal sub"><button class="k word wide" data-action="invite" data-key="invite" title="Send ${them} their link to this game">${text}</button></div>`;
+  }
+  if (!online.up) return '<p class="note">Connection lost · reconnecting…</p>';
+  if (!online.peers[opp()]) return `<p class="note">${them} isn’t on the page right now</p>`;
+  return '';
+}
+
+function gamePanel() {
   // Link play: after your move the board waits until you send it; after sending, until the reply comes.
   if (pending()) {
     return `<div class="pal"><button class="k word armed wide" data-action="send" data-key="send" title="Send this position to your opponent (Enter)">Send move</button>${undoBtn()}</div>`;
@@ -386,6 +507,9 @@ function panel() {
   if (mode === 'link' && S.phase === 'play' && S.turn !== seat) {   // waiting for the reply
     const text = sent ? SENT_LABEL[sent] : `Send to ${NAME[other(seat)]}`;
     return `<div class="pal"><button class="k word wide" data-action="send" data-key="send" title="Send ${NAME[other(seat)]} their copy of the game">${text}</button>${undoBtn()}</div>`;
+  }
+  if (mode === 'cloud' && S.phase === 'play' && S.turn !== seat) {
+    return `<div class="pal"><button class="k word wide" disabled>Waiting for ${NAME[opp()]}</button>${undoBtn()}</div>`;
   }
   if (S.phase === 'over') {
     return `<div class="pal"><button class="k word armed" data-action="again" data-key="again">Play again</button>${undoBtn()}</div>`;
@@ -415,7 +539,9 @@ $('panel').addEventListener('click', e => {
   switch (b.dataset.action) {
     case 'play': play(sel, +b.dataset.v); break;
     case 'steal': steal(); break;
-    case 'again': starter = other(S.first); newGame(); break;
+    case 'again': if (mode === 'cloud') rematch(); else { starter = other(S.first); newGame(); } break;
+    case 'invite': invite(); break;
+    case 'leave': newGame(); break;
     case 'undo': undo(); break;
     case 'send': send(); break;
   }
@@ -443,5 +569,5 @@ document.addEventListener('keydown', e => {
   render();
 });
 
-if (!loadCode(location.hash.slice(1))) S = fresh();
+if (!openAddress(location.hash.slice(1))) S = fresh();
 render();
