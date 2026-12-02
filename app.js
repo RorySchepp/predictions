@@ -318,7 +318,7 @@ function snapshot() {
 async function drawBoard() {
   const SERIF = '"DM Serif Display", Georgia, serif', SANS = '"Libre Franklin", system-ui, sans-serif';
   await Promise.all([document.fonts.load(`40px ${SERIF}`), document.fonts.load(`800 12px ${SANS}`)]).catch(() => {});
-  const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#a8261c', B: '#1d3c8c' };
+  const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#fa9ebc', B: '#0b1957' };
   const pad = 28, strip = 16, cellW = 104, boardW = strip + 5 * cellW, W = boardW + 2 * pad;
   const top = 150, H = top + boardW + 56, scale = 2;
   const c = document.createElement('canvas');
@@ -401,7 +401,7 @@ window.addEventListener('hashchange', () => {   // a newer link opened in this t
 
 /* ---------- Render ---------- */
 const $ = id => document.getElementById(id);
-const NAME = { R: 'Red', B: 'Blue' };
+const NAME = { R: 'Pink', B: 'Blue' };
 const label = v => (v === X ? '×' : String(v));
 const cx = (...p) => p.filter(Boolean).join(' ');
 
@@ -416,9 +416,9 @@ function render() {
   const segs = [...Array(sc.R).fill('R'), ...Array(Math.floor(open / 2)).fill(''), ...Array(drawn).fill('N'),
                 ...Array(Math.ceil(open / 2)).fill(''), ...Array(sc.B).fill('B')];
   $('bar').innerHTML = segs.map(c => `<span class="${c}"></span>`).join('');
-  $('score').setAttribute('aria-label', `Score: Red ${sc.R}, Blue ${sc.B}`);
+  $('score').setAttribute('aria-label', `Score: Pink ${sc.R}, Blue ${sc.B}`);
   if (S.phase === 'over') {
-    const [cls, text] = sc.R > sc.B ? ['R', `Red wins, ${sc.R}–${sc.B}`]
+    const [cls, text] = sc.R > sc.B ? ['R', `Pink wins, ${sc.R}–${sc.B}`]
                       : sc.B > sc.R ? ['B', `Blue wins, ${sc.B}–${sc.R}`]
                       : ['', `A draw, ${sc.R}–${sc.B}`];
     $('turn').className = cx('turn', 'final', cls);

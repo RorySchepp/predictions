@@ -1,7 +1,7 @@
 :root {
   --bg: #ffffff; --ink: #111111; --muted: #5c5c5c; --rule: #111111;
   --faint: #d0d0d0; --sel: #f2f2f2;
-  --red: #a8261c; --blue: #1d3c8c;
+  --pink: #fa9ebc; --blue: #0b1957;
   --serif: "DM Serif Display", Georgia, serif;
   --sans: "Libre Franklin", system-ui, sans-serif;
 }
@@ -11,7 +11,7 @@ body {
   font-family: var(--sans); -webkit-tap-highlight-color: transparent;
   font-synthesis: style; /* the serif comes in one weight: never fake a bold */
 }
-.R { --tone: var(--red); }
+.R { --tone: var(--pink); }
 .B { --tone: var(--blue); }
 button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
 .k, .sq, .pts { line-height: 1; display: flex; align-items: center; justify-content: center; }
