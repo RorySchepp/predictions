@@ -28,11 +28,9 @@ const lastMover = () => (S.phase === 'over' ? S.turn : other(S.turn));
 const pending = () => mode === 'link' && S.log.length > base;
 const canMove = () => S.phase === 'play' &&
   (mode === 'local' || (S.turn === seat && (mode === 'link' || (online.ready && online.up))));
-// The mode is chosen at the start: same-device play locks at the first move, link play once a link has gone out
-// or come in, online play at the first move or once the opponent has joined. A new game unlocks it.
-const modeLocked = () => (mode === 'local' ? S.log.length > 0
-                        : mode === 'link' ? base > 0 || !!sent
-                        : S.log.length > 0 || !!online.joined[opp()]);
+// The mode is chosen at the start: every mode locks at the first move. Link play also locks once a link has gone
+// out, and online play once the opponent has joined. Undoing back to an empty board or a new game unlocks it.
+const modeLocked = () => S.log.length > 0 || (mode === 'link' && !!sent) || (mode === 'cloud' && !!online.joined[opp()]);
 const canUndo = () => (mode === 'local' ? history.length > 0
                      : mode === 'link' ? pending()
                      : online.ready && online.up && history.length > 0 && S.log.length > 0 && lastMover() === seat);
