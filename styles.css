@@ -1,7 +1,7 @@
 :root {
   --bg: #ffffff; --ink: #111111; --muted: #5c5c5c; --rule: #111111;
   --faint: #d0d0d0; --sel: #f2f2f2;
-  --pink: #fa9ebc; --blue: #0b1957;
+  --pink: #d0146c; --blue: #0b1957;
   --serif: "DM Serif Display", Georgia, serif;
   --sans: "Libre Franklin", system-ui, sans-serif;
 }

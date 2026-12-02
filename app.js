@@ -318,7 +318,7 @@ function snapshot() {
 async function drawBoard() {
   const SERIF = '"DM Serif Display", Georgia, serif', SANS = '"Libre Franklin", system-ui, sans-serif';
   await Promise.all([document.fonts.load(`40px ${SERIF}`), document.fonts.load(`800 12px ${SANS}`)]).catch(() => {});
-  const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#fa9ebc', B: '#0b1957' };
+  const INK = '#111111', MUTED = '#5c5c5c', SEL = '#f2f2f2', TONE = { R: '#d0146c', B: '#0b1957' };
   const pad = 28, strip = 16, cellW = 104, boardW = strip + 5 * cellW, W = boardW + 2 * pad;
   const top = 150, H = top + boardW + 56, scale = 2;
   const c = document.createElement('canvas');
